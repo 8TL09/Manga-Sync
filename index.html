@@ -90,21 +90,45 @@
 
   <!-- MangaPin-style Fullscreen In-App Reader -->
   <div id="readerOverlay" class="reader-overlay hidden">
+    <div id="readerProgressWrap" class="reader-progress-wrap">
+      <div id="readerProgressBar" class="reader-progress-bar"></div>
+    </div>
     <header id="readerTopBar" class="reader-bar reader-top">
       <button id="readerCloseBtn" class="btn-ghost" type="button">✕</button>
       <div class="reader-head-meta">
         <div id="readerTitle" class="reader-title">-</div>
         <div id="readerPageInfo" class="reader-sub">-</div>
       </div>
-      <button id="readerExternalBtn" class="btn-ghost" type="button">Safari ↗</button>
+      <button id="readerOptsBtn" class="btn-ghost" type="button">⚙</button>
+      <button id="readerExternalBtn" class="btn-ghost" type="button">↗</button>
     </header>
+    <div id="readerOptsBox" class="reader-opts hidden">
+      <div class="row-gap">
+        <button id="modeStripBtn" class="btn-secondary flex-1" type="button">📜 عمودي متصل</button>
+        <button id="modePagedBtn" class="btn-secondary flex-1" type="button">📖 صفحة بصفحة</button>
+      </div>
+      <div class="reader-slider-row">
+        <span>العرض</span>
+        <input id="readerWidthSlider" type="range" min="55" max="100" step="5" value="100" />
+        <span id="readerWidthVal" class="ltr">100%</span>
+      </div>
+      <div class="reader-slider-row">
+        <span>السطوع</span>
+        <input id="readerBrightSlider" type="range" min="45" max="100" step="5" value="100" />
+        <span id="readerBrightVal" class="ltr">100%</span>
+      </div>
+    </div>
     <div id="readerStatus" class="reader-status hidden"></div>
     <div id="readerScrollArea" class="reader-scroll">
       <div id="readerImages" class="reader-images"></div>
     </div>
+    <div id="readerPagedNav" class="reader-paged-nav hidden">
+      <button id="pagePrevBtn" class="btn-secondary flex-1" type="button">‹ صفحة سابقة</button>
+      <button id="pageNextBtn" class="btn-primary flex-1" type="button">صفحة تالية ›</button>
+    </div>
     <footer id="readerBottomBar" class="reader-bar reader-bottom">
-      <button id="readerPrevBtn" class="btn-secondary flex-1" type="button">◀ السابق</button>
-      <button id="readerNextBtn" class="btn-primary flex-1" type="button">التالي ▶</button>
+      <button id="readerPrevBtn" class="btn-secondary flex-1" type="button">◀ الفصل السابق</button>
+      <button id="readerNextBtn" class="btn-primary flex-1" type="button">الفصل التالي ▶</button>
     </footer>
   </div>
   <script src="./app.js"></script>

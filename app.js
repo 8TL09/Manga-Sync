@@ -60,6 +60,13 @@ let activeReaderItem = null;
 let readerPrevUrl = "";
 let readerNextUrl = "";
 let readerScrollSaveTimer = null;
+let readerImagesList = [];
+let readerProxyBase = "";
+let readerChapterUrl = "";
+let readerMode = "strip"; // "strip" | "paged"
+let readerCurPage = 1;
+let readerWidthPct = 100;
+let readerBrightPct = 100;
 let mediaStream = null;
 
 const el = (id) => document.getElementById(id);
@@ -329,6 +336,44 @@ async function startQrScanner() {
   }
 }
 
+function renderReaderImages() {
+  const container = el("readerImages");
+  const total = readerImagesList.length;
+  el("readerPagedNav").classList.toggle("hidden", readerMode !== "paged");
+  el("modeStripBtn").classList.toggle("active-mode", readerMode === "strip");
+  el("modePagedBtn").classList.toggle("active-mode", readerMode === "paged");
+  container.style.maxWidth = `${Math.round((760 * readerWidthPct) / 100)}px`;
+  container.style.filter = `brightness(${readerBrightPct}%)`;
+
+  const listToShow = readerMode === "paged" ? [readerImagesList[Math.max(0, readerCurPage - 1)]].filter(Boolean) : readerImagesList;
+  container.replaceChildren(
+    ...listToShow.map((imgUrl) => {
+      const img = document.createElement("img");
+      img.className = "reader-page-img";
+      img.loading = readerMode === "strip" ? "lazy" : "eager";
+      img.decoding = "async";
+      img.alt = "";
+      img.referrerPolicy = "no-referrer";
+      img.src = `${readerProxyBase}/?mode=img&url=${encodeURIComponent(imgUrl)}&ref=${encodeURIComponent(readerChapterUrl)}`;
+      img.addEventListener(
+        "error",
+        () => {
+          if (img.dataset.fallbackDone) return;
+          img.dataset.fallbackDone = "1";
+          img.referrerPolicy = "no-referrer";
+          img.src = imgUrl;
+        },
+        { once: true }
+      );
+      return img;
+    })
+  );
+
+  const pct = total > 0 ? Math.round((readerCurPage / total) * 100) : 0;
+  el("readerProgressBar").style.width = `${pct}%`;
+  el("readerPageInfo").textContent = `${(I18N[lang] || I18N.ar).chap} ${activeReaderItem?.chapter || 1} • ${readerCurPage}/${total || 1}`;
+}
+
 async function openInAppReader(item, chapterUrl) {
   const t = I18N[lang] || I18N.ar;
   const proxyBase = (syncCfg.readerProxyUrl || el("readerProxyInput")?.value || "").trim().replace(/\/+$/, "");
@@ -339,11 +384,16 @@ async function openInAppReader(item, chapterUrl) {
   }
 
   activeReaderItem = item;
+  readerProxyBase = proxyBase;
+  readerChapterUrl = chapterUrl;
   readerPrevUrl = "";
   readerNextUrl = "";
+  readerImagesList = [];
+  readerCurPage = Math.max(1, Number(item.page) || 1);
   el("readerOverlay").classList.remove("hidden");
   el("readerTopBar").classList.remove("hidden");
   el("readerBottomBar").classList.remove("hidden");
+  el("readerOptsBox").classList.add("hidden");
   el("readerTitle").textContent = item.title || "Manga";
   el("readerPageInfo").textContent = `${t.chap} ${item.chapter}`;
   el("readerPrevBtn").disabled = true;
@@ -362,7 +412,7 @@ async function openInAppReader(item, chapterUrl) {
       throw new Error("استجابة غير صالحة من الـ Worker — تأكد من لصق كود cloudflare-worker.js والضغط على Deploy.");
     }
     if (!resp.ok || !data?.ok) {
-      throw new Error(data?.error === "CLOUDFLARE_CHALLENGE" ? "الموقع محمي بـ Cloudflare — استخدم زر Safari ↗" : data?.error || `HTTP ${resp.status}`);
+      throw new Error(data?.error === "CLOUDFLARE_CHALLENGE" ? "الموقع محمي بـ Cloudflare — استخدم زر ↗" : data?.error || `HTTP ${resp.status}`);
     }
     readerPrevUrl = data.prevUrl || "";
     readerNextUrl = data.nextUrl || "";
@@ -371,34 +421,13 @@ async function openInAppReader(item, chapterUrl) {
 
     const imgs = Array.isArray(data.images) ? data.images : [];
     if (imgs.length === 0) {
-      throw new Error(lang === "ar" ? "لم يتم العثور على صور في هذه الصفحة — جرّب Safari ↗" : "No images found — try Safari ↗");
+      throw new Error(lang === "ar" ? "لم يتم العثور على صور في هذه الصفحة — جرّب ↗" : "No images found — try ↗");
     }
 
+    readerImagesList = imgs;
+    if (readerCurPage > imgs.length) readerCurPage = 1;
     rStatus.classList.add("hidden");
-    el("readerPageInfo").textContent = `${t.chap} ${item.chapter} • 1/${imgs.length}`;
-    const container = el("readerImages");
-    container.replaceChildren(
-      ...imgs.map((imgUrl) => {
-        const img = document.createElement("img");
-        img.className = "reader-page-img";
-        img.loading = "lazy";
-        img.decoding = "async";
-        img.alt = "";
-        img.referrerPolicy = "no-referrer";
-        img.src = `${proxyBase}/?mode=img&url=${encodeURIComponent(imgUrl)}&ref=${encodeURIComponent(chapterUrl)}`;
-        img.addEventListener(
-          "error",
-          () => {
-            if (img.dataset.fallbackDone) return;
-            img.dataset.fallbackDone = "1";
-            img.referrerPolicy = "no-referrer";
-            img.src = imgUrl;
-          },
-          { once: true }
-        );
-        return img;
-      })
-    );
+    renderReaderImages();
     el("readerScrollArea").scrollTop = 0;
   } catch (err) {
     rStatus.className = "reader-status error";
@@ -470,6 +499,40 @@ function renderAll() {
       meta.className = "series-meta";
       meta.textContent = `${t.chap} ${item.chapter} • ${t.page} ${item.page || 0}`;
 
+      const headRow = document.createElement("div");
+      headRow.className = "series-head-row";
+      const statusSel = document.createElement("select");
+      statusSel.className = "series-status-sel";
+      for (const [val, lbl] of [
+        ["reading", lang === "ar" ? "أقرأ" : "Reading"],
+        ["completed", lang === "ar" ? "مكتمل" : "Completed"],
+        ["plan", lang === "ar" ? "مخطط" : "Plan"]
+      ]) {
+        const op = document.createElement("option");
+        op.value = val;
+        op.textContent = lbl;
+        if ((item.status || "reading") === val) op.selected = true;
+        statusSel.appendChild(op);
+      }
+      statusSel.addEventListener("change", () => {
+        item.status = statusSel.value;
+        item.updatedAt = Date.now();
+        saveLocalLibrary();
+        renderAll();
+        runCloudSync(false);
+      });
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "mini-btn del";
+      delBtn.textContent = "×";
+      delBtn.addEventListener("click", () => {
+        library = library.filter((x) => x.id !== item.id && computeSeriesKey(x) !== computeSeriesKey(item));
+        saveLocalLibrary();
+        renderAll();
+        runCloudSync(false);
+      });
+      headRow.append(statusSel, delBtn);
+
       const acts = document.createElement("div");
       acts.className = "series-actions";
 
@@ -519,7 +582,7 @@ function renderAll() {
         acts.appendChild(openBtn);
       }
 
-      card.append(title, meta, acts);
+      card.append(title, meta, headRow, acts);
       return card;
     })
   );
@@ -612,6 +675,49 @@ async function init() {
     el("readerOverlay").classList.add("hidden");
     el("readerImages").replaceChildren();
     activeReaderItem = null;
+    runCloudSync(false);
+  });
+
+  el("readerOptsBtn").addEventListener("click", () => {
+    el("readerOptsBox").classList.toggle("hidden");
+  });
+  el("modeStripBtn").addEventListener("click", () => {
+    readerMode = "strip";
+    renderReaderImages();
+  });
+  el("modePagedBtn").addEventListener("click", () => {
+    readerMode = "paged";
+    renderReaderImages();
+  });
+  el("readerWidthSlider").addEventListener("input", () => {
+    readerWidthPct = Number(el("readerWidthSlider").value) || 100;
+    el("readerWidthVal").textContent = `${readerWidthPct}%`;
+    el("readerImages").style.maxWidth = `${Math.round((760 * readerWidthPct) / 100)}px`;
+  });
+  el("readerBrightSlider").addEventListener("input", () => {
+    readerBrightPct = Number(el("readerBrightSlider").value) || 100;
+    el("readerBrightVal").textContent = `${readerBrightPct}%`;
+    el("readerImages").style.filter = `brightness(${readerBrightPct}%)`;
+  });
+  el("pagePrevBtn").addEventListener("click", () => {
+    if (readerCurPage > 1) {
+      readerCurPage--;
+      renderReaderImages();
+      el("readerScrollArea").scrollTop = 0;
+    }
+  });
+  el("pageNextBtn").addEventListener("click", () => {
+    if (readerCurPage < readerImagesList.length) {
+      readerCurPage++;
+      renderReaderImages();
+      el("readerScrollArea").scrollTop = 0;
+    }
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && syncCfg.enabled) {
+      runCloudSync(false);
+    }
   });
 
   el("readerExternalBtn").addEventListener("click", () => {
