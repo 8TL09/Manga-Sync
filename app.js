@@ -143,11 +143,15 @@ function mergeLww(localList, remoteList) {
         seriesUrl: r.seriesUrl || local?.seriesUrl || "",
         domain: r.domain || local?.domain || "",
         cover: r.cover || local?.cover || "",
+        deleted: Boolean(r.deleted),
         updatedAt: rTime || Date.now()
       });
     }
   }
-  return Array.from(map.values()).sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+  const cutoff = Date.now() - 30 * 86400000;
+  return Array.from(map.values())
+    .filter((x) => !x.deleted || (Number(x.updatedAt) || 0) > cutoff)
+    .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
 }
 
 async function githubGistApi(path, token, method = "GET", body = null, etag = "") {
@@ -510,6 +514,7 @@ function renderAll() {
 
   const q = el("searchInput").value.trim().toLowerCase();
   const filtered = library.filter((item) => {
+    if (item.deleted) return false;
     if (activeFilter !== "all" && item.status !== activeFilter) return false;
     if (q && !(item.title || "").toLowerCase().includes(q)) return false;
     return true;
@@ -580,7 +585,8 @@ function renderAll() {
       delBtn.className = "mini-btn del";
       delBtn.textContent = "×";
       delBtn.addEventListener("click", () => {
-        library = library.filter((x) => x.id !== item.id && computeSeriesKey(x) !== computeSeriesKey(item));
+        item.deleted = true;
+        item.updatedAt = Date.now();
         saveLocalLibrary();
         renderAll();
         runCloudSync(false);

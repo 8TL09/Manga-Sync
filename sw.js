@@ -1,6 +1,6 @@
 "use strict";
 
-const CACHE_NAME = "mmr-pwa-shell-v6";
+const CACHE_NAME = "mmr-pwa-shell-v7";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
