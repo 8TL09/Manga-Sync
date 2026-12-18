@@ -384,7 +384,18 @@ async function openInAppReader(item, chapterUrl) {
         img.loading = "lazy";
         img.decoding = "async";
         img.alt = "";
+        img.referrerPolicy = "no-referrer";
         img.src = `${proxyBase}/?mode=img&url=${encodeURIComponent(imgUrl)}&ref=${encodeURIComponent(chapterUrl)}`;
+        img.addEventListener(
+          "error",
+          () => {
+            if (img.dataset.fallbackDone) return;
+            img.dataset.fallbackDone = "1";
+            img.referrerPolicy = "no-referrer";
+            img.src = imgUrl;
+          },
+          { once: true }
+        );
         return img;
       })
     );
