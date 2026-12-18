@@ -1,6 +1,6 @@
 "use strict";
 
-const CACHE_NAME = "mmr-pwa-shell-v1";
+const CACHE_NAME = "mmr-pwa-shell-v2";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -31,6 +31,14 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.pathname.includes("/api/")) return;
   event.respondWith(
-    caches.match(req).then((cached) => cached || fetch(req))
+    fetch(req)
+      .then((resp) => {
+        if (resp && resp.ok && url.origin === self.location.origin) {
+          const copy = resp.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
+        }
+        return resp;
+      })
+      .catch(() => caches.match(req))
   );
 });
