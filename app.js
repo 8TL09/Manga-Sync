@@ -22,6 +22,7 @@ const I18N = {
     syncNeedCfg: "أدخل بيانات الحساب الثانوي أولاً.",
     linkedOk: "تم ربط الحساب الثانوي بنجاح ✓",
     nextChap: "+1 فصل",
+    readInApp: "📖 قراءة",
     open: "فتح",
     chap: "فصل",
     page: "صفحة"
@@ -43,6 +44,7 @@ const I18N = {
     syncNeedCfg: "Enter secondary sync details first.",
     linkedOk: "Secondary account paired ✓",
     nextChap: "+1 Ch",
+    readInApp: "📖 Read",
     open: "Open",
     chap: "Ch",
     page: "Pg"
@@ -52,8 +54,12 @@ const I18N = {
 let lang = localStorage.getItem(LANG_KEY) === "en" ? "en" : "ar";
 let activeFilter = "all";
 let library = [];
-let syncCfg = { enabled: false, mode: "gist", endpointUrl: "", accountId: "", syncToken: "", gistId: "", lastSyncAt: 0 };
+let syncCfg = { enabled: false, mode: "gist", endpointUrl: "", accountId: "", syncToken: "", gistId: "", readerProxyUrl: "", lastSyncAt: 0 };
 const MANGA_GIST_FILENAME = "my-manga-reader-sync.json";
+let activeReaderItem = null;
+let readerPrevUrl = "";
+let readerNextUrl = "";
+let readerScrollSaveTimer = null;
 let mediaStream = null;
 
 const el = (id) => document.getElementById(id);
@@ -78,9 +84,9 @@ function loadLocal() {
   }
   try {
     const saved = JSON.parse(localStorage.getItem(SYNC_STORAGE_KEY) || "{}");
-    syncCfg = { enabled: false, endpointUrl: "", accountId: "", syncToken: "", lastSyncAt: 0, ...saved };
+    syncCfg = { enabled: false, endpointUrl: "", accountId: "", syncToken: "", readerProxyUrl: "", lastSyncAt: 0, ...saved };
   } catch {
-    syncCfg = { enabled: false, endpointUrl: "", accountId: "", syncToken: "", lastSyncAt: 0 };
+    syncCfg = { enabled: false, endpointUrl: "", accountId: "", syncToken: "", readerProxyUrl: "", lastSyncAt: 0 };
   }
 }
 
@@ -280,6 +286,7 @@ async function applyPairingLink(raw) {
   el("endpointInput").value = syncCfg.endpointUrl || "";
   el("accountInput").value = syncCfg.accountId || "";
   el("tokenInput").value = syncCfg.syncToken || "";
+  el("readerProxyInput").value = syncCfg.readerProxyUrl || "";
   setStatus(t.linkedOk);
   await runCloudSync(true);
 }
@@ -319,6 +326,69 @@ async function startQrScanner() {
     setTimeout(scanLoop, 300);
   } catch {
     setStatus("تعذر فتح الكاميرا — استخدم لصق رابط الربط.", true);
+  }
+}
+
+async function openInAppReader(item, chapterUrl) {
+  const t = I18N[lang] || I18N.ar;
+  const proxyBase = (syncCfg.readerProxyUrl || el("readerProxyInput")?.value || "").trim().replace(/\/+$/, "");
+  if (!proxyBase) {
+    el("accountCard").classList.remove("hidden");
+    setStatus("أدخل رابط Reader Worker URL في الإعدادات (⚙) لتشغيل القارئ داخل التطبيق، أو اضغط فتح لـ Safari.", true);
+    return;
+  }
+
+  activeReaderItem = item;
+  readerPrevUrl = "";
+  readerNextUrl = "";
+  el("readerOverlay").classList.remove("hidden");
+  el("readerTopBar").classList.remove("hidden");
+  el("readerBottomBar").classList.remove("hidden");
+  el("readerTitle").textContent = item.title || "Manga";
+  el("readerPageInfo").textContent = `${t.chap} ${item.chapter}`;
+  el("readerPrevBtn").disabled = true;
+  el("readerNextBtn").disabled = true;
+  el("readerImages").replaceChildren();
+
+  const rStatus = el("readerStatus");
+  rStatus.className = "reader-status";
+  rStatus.textContent = lang === "ar" ? "جاري تحميل صور الفصل..." : "Loading chapter images...";
+
+  try {
+    const apiUrl = `${proxyBase}/?mode=chapter&url=${encodeURIComponent(chapterUrl)}`;
+    const resp = await fetch(apiUrl);
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok || !data?.ok) {
+      throw new Error(data?.error === "CLOUDFLARE_CHALLENGE" ? "الموقع محمي بـ Cloudflare — استخدم زر Safari ↗" : data?.error || `HTTP ${resp.status}`);
+    }
+    readerPrevUrl = data.prevUrl || "";
+    readerNextUrl = data.nextUrl || "";
+    el("readerPrevBtn").disabled = !readerPrevUrl;
+    el("readerNextBtn").disabled = !readerNextUrl;
+
+    const imgs = Array.isArray(data.images) ? data.images : [];
+    if (imgs.length === 0) {
+      throw new Error(lang === "ar" ? "لم يتم العثور على صور في هذه الصفحة — جرّب Safari ↗" : "No images found — try Safari ↗");
+    }
+
+    rStatus.classList.add("hidden");
+    el("readerPageInfo").textContent = `${t.chap} ${item.chapter} • 1/${imgs.length}`;
+    const container = el("readerImages");
+    container.replaceChildren(
+      ...imgs.map((imgUrl) => {
+        const img = document.createElement("img");
+        img.className = "reader-page-img";
+        img.loading = "lazy";
+        img.decoding = "async";
+        img.alt = "";
+        img.src = `${proxyBase}/?mode=img&url=${encodeURIComponent(imgUrl)}&ref=${encodeURIComponent(chapterUrl)}`;
+        return img;
+      })
+    );
+    el("readerScrollArea").scrollTop = 0;
+  } catch (err) {
+    rStatus.className = "reader-status error";
+    rStatus.textContent = err?.message || "Failed to load chapter";
   }
 }
 
@@ -402,6 +472,13 @@ function renderAll() {
       acts.append(plusBtn, pageBtn);
 
       if (item.lastUrl && (item.lastUrl.startsWith("http://") || item.lastUrl.startsWith("https://"))) {
+        const readBtn = document.createElement("button");
+        readBtn.type = "button";
+        readBtn.className = "mini-btn accent";
+        readBtn.textContent = t.readInApp;
+        readBtn.addEventListener("click", () => openInAppReader(item, item.lastUrl));
+        acts.appendChild(readBtn);
+
         const openBtn = document.createElement("button");
         openBtn.type = "button";
         openBtn.className = "mini-btn";
@@ -434,6 +511,7 @@ async function init() {
   el("endpointInput").value = syncCfg.endpointUrl || "";
   el("accountInput").value = syncCfg.accountId || "";
   el("tokenInput").value = syncCfg.syncToken || "";
+  el("readerProxyInput").value = syncCfg.readerProxyUrl || "";
 
   if (location.hash.includes("#link=")) {
     try {
@@ -488,11 +566,89 @@ async function init() {
       accountId: el("accountInput").value.trim(),
       syncToken: el("tokenInput").value.trim(),
       gistId: syncCfg.gistId || "",
+      readerProxyUrl: el("readerProxyInput").value.trim(),
       lastSyncAt: syncCfg.lastSyncAt || 0
     };
     saveLocalSync();
     await runCloudSync(true);
   });
+
+  el("readerProxyInput").addEventListener("change", () => {
+    syncCfg.readerProxyUrl = el("readerProxyInput").value.trim();
+    saveLocalSync();
+  });
+
+  el("readerCloseBtn").addEventListener("click", () => {
+    el("readerOverlay").classList.add("hidden");
+    el("readerImages").replaceChildren();
+    activeReaderItem = null;
+  });
+
+  el("readerExternalBtn").addEventListener("click", () => {
+    if (activeReaderItem?.lastUrl) {
+      window.open(activeReaderItem.lastUrl, "_blank", "noopener,noreferrer");
+    }
+  });
+
+  el("readerPrevBtn").addEventListener("click", () => {
+    if (activeReaderItem && readerPrevUrl) {
+      activeReaderItem.chapter = Math.max(1, Number(activeReaderItem.chapter || 1) - 1);
+      activeReaderItem.lastUrl = readerPrevUrl;
+      activeReaderItem.page = 0;
+      activeReaderItem.updatedAt = Date.now();
+      saveLocalLibrary();
+      renderAll();
+      openInAppReader(activeReaderItem, readerPrevUrl);
+      runCloudSync(false);
+    }
+  });
+
+  el("readerNextBtn").addEventListener("click", () => {
+    if (activeReaderItem && readerNextUrl) {
+      activeReaderItem.chapter = Number(activeReaderItem.chapter || 0) + 1;
+      activeReaderItem.maxChapter = Math.max(Number(activeReaderItem.maxChapter || 0), activeReaderItem.chapter);
+      activeReaderItem.lastUrl = readerNextUrl;
+      activeReaderItem.page = 0;
+      activeReaderItem.updatedAt = Date.now();
+      saveLocalLibrary();
+      renderAll();
+      openInAppReader(activeReaderItem, readerNextUrl);
+      runCloudSync(false);
+    }
+  });
+
+  el("readerImages").addEventListener("click", () => {
+    el("readerTopBar").classList.toggle("hidden");
+    el("readerBottomBar").classList.toggle("hidden");
+  });
+
+  el("readerScrollArea").addEventListener(
+    "scroll",
+    () => {
+      if (!activeReaderItem) return;
+      const area = el("readerScrollArea");
+      const maxScroll = Math.max(1, area.scrollHeight - area.clientHeight);
+      const ratio = Math.min(1, Math.max(0, area.scrollTop / maxScroll));
+      const imgs = el("readerImages").querySelectorAll("img");
+      let curPage = 1;
+      const mid = area.scrollTop + area.clientHeight * 0.4;
+      for (let i = 0; i < imgs.length; i++) {
+        if (imgs[i].offsetTop <= mid) curPage = i + 1;
+      }
+      el("readerPageInfo").textContent = `${I18N[lang].chap} ${activeReaderItem.chapter} • ${curPage}/${imgs.length || 1}`;
+      if (readerScrollSaveTimer) clearTimeout(readerScrollSaveTimer);
+      readerScrollSaveTimer = setTimeout(() => {
+        if (!activeReaderItem) return;
+        activeReaderItem.page = curPage;
+        activeReaderItem.scrollRatio = ratio;
+        activeReaderItem.updatedAt = Date.now();
+        saveLocalLibrary();
+        renderAll();
+        runCloudSync(false);
+      }, 1400);
+    },
+    { passive: true }
+  );
 
   el("disconnectBtn").addEventListener("click", () => {
     syncCfg = { enabled: false, endpointUrl: "", accountId: "", syncToken: "", lastSyncAt: 0 };

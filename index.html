@@ -49,6 +49,7 @@
         <button id="genCredsBtn" class="btn-ghost" type="button" title="توليد حساب جديد">🎲</button>
       </div>
       <input id="tokenInput" class="inp ltr" type="password" placeholder="GitHub Token (صلاحية gist) أو Sync Token" autocomplete="off" />
+      <input id="readerProxyInput" class="inp ltr" type="url" placeholder="Reader Worker URL (https://...workers.dev)" />
       <div class="row-gap">
         <button id="savePairBtn" class="btn-primary flex-1" type="button">حفظ ومزامنة (LWW)</button>
         <button id="disconnectBtn" class="btn-danger" type="button">فصل</button>
@@ -85,6 +86,26 @@
     </section>
 
     <section id="libraryGrid" class="library-grid"></section>
+  </div>
+
+  <!-- MangaPin-style Fullscreen In-App Reader -->
+  <div id="readerOverlay" class="reader-overlay hidden">
+    <header id="readerTopBar" class="reader-bar reader-top">
+      <button id="readerCloseBtn" class="btn-ghost" type="button">✕</button>
+      <div class="reader-head-meta">
+        <div id="readerTitle" class="reader-title">-</div>
+        <div id="readerPageInfo" class="reader-sub">-</div>
+      </div>
+      <button id="readerExternalBtn" class="btn-ghost" type="button">Safari ↗</button>
+    </header>
+    <div id="readerStatus" class="reader-status hidden"></div>
+    <div id="readerScrollArea" class="reader-scroll">
+      <div id="readerImages" class="reader-images"></div>
+    </div>
+    <footer id="readerBottomBar" class="reader-bar reader-bottom">
+      <button id="readerPrevBtn" class="btn-secondary flex-1" type="button">◀ السابق</button>
+      <button id="readerNextBtn" class="btn-primary flex-1" type="button">التالي ▶</button>
+    </footer>
   </div>
   <script src="./app.js"></script>
 </body>
