@@ -1,0 +1,17 @@
+{
+  "name": "My Manga Sync",
+  "short_name": "MangaSync",
+  "description": "Cross-device LWW reading progress sync companion for My Manga Reader",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#070b14",
+  "theme_color": "#10b981",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

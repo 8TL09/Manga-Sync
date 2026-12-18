@@ -1,0 +1,571 @@
+"use strict";
+
+const LIB_STORAGE_KEY = "mmr_pwa_library_v1";
+const SYNC_STORAGE_KEY = "mmr_pwa_sync_v1";
+const LANG_KEY = "mmr_pwa_lang_v1";
+
+const I18N = {
+  ar: {
+    appTitle: "مزامنة المانجا (PWA)",
+    syncBtn: "☁ مزامنة",
+    connected: "متصل • آخر مزامنة: ",
+    disconnected: "غير متصل بالسحاب",
+    pairTitle: "ربط الحساب الثانوي / مسح QR",
+    scanQr: "📷 مسح QR",
+    pasteLink: "📋 لصق رابط الربط",
+    savePair: "حفظ ومزامنة (LWW)",
+    disconnect: "فصل",
+    exportJson: "⬇ تصدير JSON",
+    importJson: "⬆ استيراد JSON",
+    empty: "لا توجد أعمال محفوظة بعد. اربط حسابك الثانوي أو أضف عملاً.",
+    syncOk: "تمت المزامنة (LWW) ✓",
+    syncNeedCfg: "أدخل بيانات الحساب الثانوي أولاً.",
+    linkedOk: "تم ربط الحساب الثانوي بنجاح ✓",
+    nextChap: "+1 فصل",
+    open: "فتح",
+    chap: "فصل",
+    page: "صفحة"
+  },
+  en: {
+    appTitle: "Manga Sync (PWA)",
+    syncBtn: "☁ Sync",
+    connected: "Connected • Last sync: ",
+    disconnected: "Not connected",
+    pairTitle: "Secondary Account & QR Pairing",
+    scanQr: "📷 Scan QR",
+    pasteLink: "📋 Paste Link",
+    savePair: "Save & Sync (LWW)",
+    disconnect: "Disconnect",
+    exportJson: "⬇ Export JSON",
+    importJson: "⬆ Import JSON",
+    empty: "No series yet. Pair your secondary account or add one.",
+    syncOk: "LWW Sync Complete ✓",
+    syncNeedCfg: "Enter secondary sync details first.",
+    linkedOk: "Secondary account paired ✓",
+    nextChap: "+1 Ch",
+    open: "Open",
+    chap: "Ch",
+    page: "Pg"
+  }
+};
+
+let lang = localStorage.getItem(LANG_KEY) === "en" ? "en" : "ar";
+let activeFilter = "all";
+let library = [];
+let syncCfg = { enabled: false, mode: "gist", endpointUrl: "", accountId: "", syncToken: "", gistId: "", lastSyncAt: 0 };
+const MANGA_GIST_FILENAME = "my-manga-reader-sync.json";
+let mediaStream = null;
+
+const el = (id) => document.getElementById(id);
+
+function setStatus(msg, isError = false) {
+  const bar = el("statusBar");
+  if (!msg) {
+    bar.classList.add("hidden");
+    bar.textContent = "";
+    return;
+  }
+  bar.textContent = msg;
+  bar.className = isError ? "status-bar error" : "status-bar";
+}
+
+function loadLocal() {
+  try {
+    library = JSON.parse(localStorage.getItem(LIB_STORAGE_KEY) || "[]");
+    if (!Array.isArray(library)) library = [];
+  } catch {
+    library = [];
+  }
+  try {
+    const saved = JSON.parse(localStorage.getItem(SYNC_STORAGE_KEY) || "{}");
+    syncCfg = { enabled: false, endpointUrl: "", accountId: "", syncToken: "", lastSyncAt: 0, ...saved };
+  } catch {
+    syncCfg = { enabled: false, endpointUrl: "", accountId: "", syncToken: "", lastSyncAt: 0 };
+  }
+}
+
+function saveLocalLibrary() {
+  localStorage.setItem(LIB_STORAGE_KEY, JSON.stringify(library));
+}
+
+function saveLocalSync() {
+  localStorage.setItem(SYNC_STORAGE_KEY, JSON.stringify(syncCfg));
+}
+
+function computeSeriesKey(item) {
+  const dom = String(item?.domain || "local").toLowerCase();
+  const titleSlug = String(item?.title || "").toLowerCase().trim().replace(/\s+/g, "-");
+  return item?.seriesKey || `${dom}::${titleSlug || item?.id || "series"}`;
+}
+
+function mergeLww(localList, remoteList) {
+  const map = new Map();
+  for (const item of Array.isArray(localList) ? localList : []) {
+    if (!item || !item.title) continue;
+    const key = computeSeriesKey(item);
+    map.set(key, { ...item, seriesKey: key });
+  }
+  for (const r of Array.isArray(remoteList) ? remoteList : []) {
+    if (!r || !r.title) continue;
+    const key = computeSeriesKey(r);
+    const local = map.get(key);
+    const rTime = Number(r.updatedAt) || 0;
+    const lTime = Number(local?.updatedAt) || 0;
+    if (!local || rTime > lTime) {
+      map.set(key, {
+        id: local?.id || `${rTime || Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        seriesKey: key,
+        title: r.title,
+        chapter: Number(r.chapter) || 1,
+        maxChapter: Math.max(Number(local?.maxChapter || 0), Number(r.maxChapter || r.chapter || 1)),
+        page: Number(r.page) || 0,
+        scrollRatio: Number(r.scrollRatio) || 0,
+        status: r.status || "reading",
+        lastUrl: r.lastUrl || local?.lastUrl || "",
+        seriesUrl: r.seriesUrl || local?.seriesUrl || "",
+        domain: r.domain || local?.domain || "",
+        cover: r.cover || local?.cover || "",
+        updatedAt: rTime || Date.now()
+      });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+}
+
+async function githubGistApi(path, token, method = "GET", body = null) {
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28"
+  };
+  const opts = { method, headers };
+  if (body !== null) {
+    headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const resp = await fetch(`https://api.github.com${path}`, opts);
+  const data = await resp.json().catch(() => null);
+  if (!resp.ok) {
+    const err = new Error(data?.message || `GitHub HTTP ${resp.status}`);
+    err.status = resp.status;
+    throw err;
+  }
+  return data;
+}
+
+async function runCloudSync(throwOnError = true) {
+  const t = I18N[lang] || I18N.ar;
+  const mode = syncCfg.mode === "api" ? "api" : "gist";
+  if (!syncCfg.enabled || !syncCfg.syncToken || (mode === "api" && (!syncCfg.endpointUrl || !syncCfg.accountId))) {
+    if (throwOnError) setStatus(t.syncNeedCfg, true);
+    return false;
+  }
+  try {
+    if (mode === "gist") {
+      let gist = null;
+      if (syncCfg.gistId) {
+        try {
+          gist = await githubGistApi(`/gists/${encodeURIComponent(syncCfg.gistId)}`, syncCfg.syncToken, "GET");
+        } catch (err) {
+          if (err?.status !== 404) throw err;
+        }
+      }
+      if (!gist) {
+        const list = await githubGistApi("/gists?per_page=30", syncCfg.syncToken, "GET");
+        const found = Array.isArray(list)
+          ? list.find((g) => g?.files && Object.prototype.hasOwnProperty.call(g.files, MANGA_GIST_FILENAME))
+          : null;
+        if (found?.id) {
+          gist = await githubGistApi(`/gists/${encodeURIComponent(found.id)}`, syncCfg.syncToken, "GET");
+        }
+      }
+      let remoteItems = [];
+      if (gist?.files?.[MANGA_GIST_FILENAME]) {
+        const f = gist.files[MANGA_GIST_FILENAME];
+        let raw = f.content || "";
+        if (f.truncated && f.raw_url) {
+          const r = await fetch(f.raw_url, { headers: { Authorization: `Bearer ${syncCfg.syncToken}` } });
+          if (r.ok) raw = await r.text();
+        }
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) remoteItems = parsed;
+          else if (Array.isArray(parsed?.items)) remoteItems = parsed.items;
+        } catch {}
+      }
+      library = mergeLww(library, remoteItems);
+      const filesPayload = {
+        [MANGA_GIST_FILENAME]: {
+          content: JSON.stringify(
+            { updatedAt: Date.now(), items: library.map((x) => ({ ...x, seriesKey: computeSeriesKey(x) })) },
+            null,
+            2
+          )
+        }
+      };
+      let saved;
+      if (gist?.id) {
+        saved = await githubGistApi(`/gists/${encodeURIComponent(gist.id)}`, syncCfg.syncToken, "PATCH", {
+          description: "My Manga Reader Cross-Device Sync (LWW)",
+          files: filesPayload
+        });
+      } else {
+        saved = await githubGistApi("/gists", syncCfg.syncToken, "POST", {
+          description: "My Manga Reader Cross-Device Sync (LWW)",
+          public: false,
+          files: filesPayload
+        });
+      }
+      syncCfg.gistId = saved?.id || gist?.id || syncCfg.gistId || "";
+      syncCfg.lastSyncAt = Date.now();
+      saveLocalLibrary();
+      saveLocalSync();
+      renderAll();
+      if (throwOnError) setStatus(t.syncOk);
+      return true;
+    }
+
+    const resp = await fetch(syncCfg.endpointUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Sync-Account": syncCfg.accountId,
+        "X-Sync-Token": syncCfg.syncToken
+      },
+      body: JSON.stringify({
+        action: "sync",
+        items: library.map((x) => ({ ...x, seriesKey: computeSeriesKey(x) }))
+      })
+    });
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok || !data?.ok) throw new Error(data?.error || `HTTP ${resp.status}`);
+    library = mergeLww(library, data.items || []);
+    syncCfg.lastSyncAt = Date.now();
+    saveLocalLibrary();
+    saveLocalSync();
+    renderAll();
+    if (throwOnError) setStatus(t.syncOk);
+    return true;
+  } catch (err) {
+    if (throwOnError) setStatus(err?.message || "Sync failed", true);
+    return false;
+  }
+}
+
+function decodePairingString(raw) {
+  let tokenPart = String(raw || "").trim();
+  if (tokenPart.includes("#link=")) tokenPart = tokenPart.split("#link=")[1];
+  else if (tokenPart.startsWith("mmrsync://")) tokenPart = tokenPart.slice("mmrsync://".length);
+  const b64 = tokenPart.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = b64.length % 4 === 0 ? "" : "=".repeat(4 - (b64.length % 4));
+  const bin = atob(b64 + pad);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const parsed = JSON.parse(new TextDecoder().decode(bytes));
+  if (parsed?.m === "gist" && parsed?.t) {
+    return { mode: "gist", endpointUrl: "", accountId: "", syncToken: parsed.t, gistId: parsed.g || "" };
+  }
+  if (!parsed?.e || !parsed?.a || !parsed?.t) throw new Error("Invalid pairing code");
+  return { mode: "api", endpointUrl: parsed.e, accountId: parsed.a, syncToken: parsed.t, gistId: "" };
+}
+
+async function applyPairingLink(raw) {
+  const t = I18N[lang] || I18N.ar;
+  const creds = decodePairingString(raw);
+  syncCfg = { enabled: true, ...creds, lastSyncAt: 0 };
+  saveLocalSync();
+  el("modeSelect").value = syncCfg.mode === "api" ? "api" : "gist";
+  el("endpointInput").classList.toggle("hidden", syncCfg.mode !== "api");
+  el("accountRow").classList.toggle("hidden", syncCfg.mode !== "api");
+  el("endpointInput").value = syncCfg.endpointUrl || "";
+  el("accountInput").value = syncCfg.accountId || "";
+  el("tokenInput").value = syncCfg.syncToken || "";
+  setStatus(t.linkedOk);
+  await runCloudSync(true);
+}
+
+function stopQrScanner() {
+  if (mediaStream) {
+    for (const track of mediaStream.getTracks()) track.stop();
+    mediaStream = null;
+  }
+  el("scannerBox").classList.add("hidden");
+}
+
+async function startQrScanner() {
+  if (!("BarcodeDetector" in window)) {
+    setStatus("متصفح الهاتف لا يدعم BarcodeDetector؛ استخدم زر لصق رابط الربط.", true);
+    return;
+  }
+  try {
+    mediaStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+    const video = el("qrVideo");
+    video.srcObject = mediaStream;
+    await video.play();
+    el("scannerBox").classList.remove("hidden");
+    const detector = new BarcodeDetector({ formats: ["qr_code"] });
+    const scanLoop = async () => {
+      if (!mediaStream) return;
+      try {
+        const codes = await detector.detect(video);
+        if (codes.length > 0 && codes[0].rawValue) {
+          stopQrScanner();
+          await applyPairingLink(codes[0].rawValue);
+          return;
+        }
+      } catch {}
+      setTimeout(scanLoop, 300);
+    };
+    setTimeout(scanLoop, 300);
+  } catch {
+    setStatus("تعذر فتح الكاميرا — استخدم لصق رابط الربط.", true);
+  }
+}
+
+function renderAll() {
+  const t = I18N[lang] || I18N.ar;
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+  el("appTitle").textContent = t.appTitle;
+  el("syncNowBtn").textContent = t.syncBtn;
+  el("langBtn").textContent = lang === "ar" ? "EN" : "AR";
+  el("pairTitle").textContent = t.pairTitle;
+  el("scanQrBtn").textContent = t.scanQr;
+  el("pasteLinkBtn").textContent = t.pasteLink;
+  el("savePairBtn").textContent = t.savePair;
+  el("disconnectBtn").textContent = t.disconnect;
+  el("exportJsonBtn").textContent = t.exportJson;
+  el("importJsonBtn").textContent = t.importJson;
+
+  el("syncMeta").textContent = syncCfg.enabled
+    ? `${t.connected}${syncCfg.lastSyncAt ? new Date(syncCfg.lastSyncAt).toLocaleTimeString() : "-"}`
+    : t.disconnected;
+
+  const q = el("searchInput").value.trim().toLowerCase();
+  const filtered = library.filter((item) => {
+    if (activeFilter !== "all" && item.status !== activeFilter) return false;
+    if (q && !(item.title || "").toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const grid = el("libraryGrid");
+  if (filtered.length === 0) {
+    const em = document.createElement("div");
+    em.className = "empty-msg";
+    em.textContent = t.empty;
+    grid.replaceChildren(em);
+    return;
+  }
+
+  grid.replaceChildren(
+    ...filtered.map((item) => {
+      const card = document.createElement("article");
+      card.className = "series-card";
+
+      const title = document.createElement("div");
+      title.className = "series-title";
+      title.textContent = item.title;
+
+      const meta = document.createElement("div");
+      meta.className = "series-meta";
+      meta.textContent = `${t.chap} ${item.chapter} • ${t.page} ${item.page || 0}`;
+
+      const acts = document.createElement("div");
+      acts.className = "series-actions";
+
+      const plusBtn = document.createElement("button");
+      plusBtn.type = "button";
+      plusBtn.className = "mini-btn accent";
+      plusBtn.textContent = t.nextChap;
+      plusBtn.addEventListener("click", () => {
+        item.chapter = Number(item.chapter || 0) + 1;
+        item.maxChapter = Math.max(Number(item.maxChapter || 0), item.chapter);
+        item.page = 0;
+        item.updatedAt = Date.now();
+        saveLocalLibrary();
+        renderAll();
+        runCloudSync(false);
+      });
+
+      const pageBtn = document.createElement("button");
+      pageBtn.type = "button";
+      pageBtn.className = "mini-btn";
+      pageBtn.textContent = `+1 ${t.page}`;
+      pageBtn.addEventListener("click", () => {
+        item.page = Number(item.page || 0) + 1;
+        item.updatedAt = Date.now();
+        saveLocalLibrary();
+        renderAll();
+        runCloudSync(false);
+      });
+
+      acts.append(plusBtn, pageBtn);
+
+      if (item.lastUrl && (item.lastUrl.startsWith("http://") || item.lastUrl.startsWith("https://"))) {
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "mini-btn";
+        openBtn.textContent = t.open;
+        openBtn.addEventListener("click", () => {
+          window.open(item.lastUrl, "_blank", "noopener,noreferrer");
+        });
+        acts.appendChild(openBtn);
+      }
+
+      card.append(title, meta, acts);
+      return card;
+    })
+  );
+}
+
+async function init() {
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  }
+  loadLocal();
+  const updateModeUi = () => {
+    const isApi = el("modeSelect").value === "api";
+    el("endpointInput").classList.toggle("hidden", !isApi);
+    el("accountRow").classList.toggle("hidden", !isApi);
+  };
+  el("modeSelect").value = syncCfg.mode === "api" ? "api" : "gist";
+  updateModeUi();
+  el("modeSelect").addEventListener("change", updateModeUi);
+  el("endpointInput").value = syncCfg.endpointUrl || "";
+  el("accountInput").value = syncCfg.accountId || "";
+  el("tokenInput").value = syncCfg.syncToken || "";
+
+  if (location.hash.includes("#link=")) {
+    try {
+      await applyPairingLink(location.hash);
+      history.replaceState(null, "", location.pathname + location.search);
+    } catch {
+      setStatus("Invalid QR pairing link", true);
+    }
+  } else if (syncCfg.enabled) {
+    runCloudSync(false);
+  }
+
+  renderAll();
+
+  el("langBtn").addEventListener("click", () => {
+    lang = lang === "ar" ? "en" : "ar";
+    localStorage.setItem(LANG_KEY, lang);
+    renderAll();
+  });
+
+  el("accountToggleBtn").addEventListener("click", () => {
+    el("accountCard").classList.toggle("hidden");
+  });
+
+  el("syncNowBtn").addEventListener("click", () => runCloudSync(true));
+  el("scanQrBtn").addEventListener("click", startQrScanner);
+  el("stopScanBtn").addEventListener("click", stopQrScanner);
+
+  el("pasteLinkBtn").addEventListener("click", async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      await applyPairingLink(text);
+    } catch {
+      setStatus("انسخ رابط الربط أولاً ثم أعد المحاولة.", true);
+    }
+  });
+
+  el("genCredsBtn").addEventListener("click", () => {
+    const rnd = new Uint8Array(12);
+    crypto.getRandomValues(rnd);
+    const hex = Array.from(rnd, (b) => b.toString(16).padStart(2, "0")).join("");
+    el("accountInput").value = `mmr_${hex.slice(0, 10)}`;
+    el("tokenInput").value = `tok_${hex.slice(10)}`;
+  });
+
+  el("savePairBtn").addEventListener("click", async () => {
+    const mode = el("modeSelect").value === "api" ? "api" : "gist";
+    syncCfg = {
+      enabled: true,
+      mode,
+      endpointUrl: el("endpointInput").value.trim(),
+      accountId: el("accountInput").value.trim(),
+      syncToken: el("tokenInput").value.trim(),
+      gistId: syncCfg.gistId || "",
+      lastSyncAt: syncCfg.lastSyncAt || 0
+    };
+    saveLocalSync();
+    await runCloudSync(true);
+  });
+
+  el("disconnectBtn").addEventListener("click", () => {
+    syncCfg = { enabled: false, endpointUrl: "", accountId: "", syncToken: "", lastSyncAt: 0 };
+    saveLocalSync();
+    renderAll();
+  });
+
+  el("exportJsonBtn").addEventListener("click", () => {
+    const blob = new Blob([JSON.stringify(library, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `manga_mobile_backup_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  });
+
+  el("importJsonBtn").addEventListener("click", () => el("importJsonFile").click());
+  el("importJsonFile").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      if (Array.isArray(parsed)) {
+        library = mergeLww(library, parsed);
+        saveLocalLibrary();
+        renderAll();
+        await runCloudSync(false);
+      }
+    } catch {
+      setStatus("Invalid JSON file", true);
+    } finally {
+      e.target.value = "";
+    }
+  });
+
+  el("searchInput").addEventListener("input", renderAll);
+  document.querySelectorAll(".filter-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      activeFilter = b.dataset.filter || "all";
+      document.querySelectorAll(".filter-btn").forEach((x) => x.classList.toggle("active", x === b));
+      renderAll();
+    });
+  });
+
+  el("addManualBtn").addEventListener("click", () => el("addDrawer").classList.toggle("hidden"));
+  el("addSaveBtn").addEventListener("click", () => {
+    const title = el("addTitleInput").value.trim();
+    if (!title) return;
+    const item = {
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title,
+      chapter: Number(el("addChapInput").value) || 1,
+      maxChapter: Number(el("addChapInput").value) || 1,
+      page: Number(el("addPageInput").value) || 0,
+      scrollRatio: 0,
+      status: "reading",
+      lastUrl: el("addUrlInput").value.trim(),
+      seriesUrl: "",
+      domain: "",
+      updatedAt: Date.now()
+    };
+    item.seriesKey = computeSeriesKey(item);
+    library = mergeLww(library, [item]);
+    saveLocalLibrary();
+    el("addTitleInput").value = "";
+    el("addUrlInput").value = "";
+    el("addDrawer").classList.add("hidden");
+    renderAll();
+    runCloudSync(false);
+  });
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  init().catch(() => {});
+});

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#10b981" />
+  <title>My Manga Sync — Mobile PWA</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <img src="./icon.svg" alt="" class="logo" />
+        <div>
+          <h1 id="appTitle">مزامنة المانجا (PWA)</h1>
+          <span id="syncMeta" class="sub">غير متصل بالسحاب</span>
+        </div>
+      </div>
+      <div class="hdr-btns">
+        <button id="syncNowBtn" class="btn-primary" type="button">☁ مزامنة</button>
+        <button id="accountToggleBtn" class="btn-ghost" type="button">⚙</button>
+        <button id="langBtn" class="btn-ghost" type="button">EN</button>
+      </div>
+    </header>
+
+    <div id="statusBar" class="status-bar hidden"></div>
+
+    <!-- Secondary Account & QR Pairing Card -->
+    <section id="accountCard" class="card hidden">
+      <h2 class="sec-title" id="pairTitle">ربط الحساب الثانوي / مسح QR</h2>
+      <div class="row-gap">
+        <button id="scanQrBtn" class="btn-secondary flex-1" type="button">📷 مسح QR</button>
+        <button id="pasteLinkBtn" class="btn-secondary flex-1" type="button">📋 لصق رابط الربط</button>
+      </div>
+      <div id="scannerBox" class="scanner-box hidden">
+        <video id="qrVideo" playsinline muted></video>
+        <button id="stopScanBtn" class="btn-danger" type="button">إيقاف الكاميرا</button>
+      </div>
+      <select id="modeSelect" class="inp">
+        <option value="gist">GitHub Secret Gist (بدون سيرفر)</option>
+        <option value="api">Neon / Custom Sync API</option>
+      </select>
+      <input id="endpointInput" class="inp ltr hidden" type="url" placeholder="Sync API URL (https://.../api/sync)" />
+      <div id="accountRow" class="row-gap hidden">
+        <input id="accountInput" class="inp ltr flex-1" type="text" placeholder="Secondary Account ID" />
+        <button id="genCredsBtn" class="btn-ghost" type="button" title="توليد حساب جديد">🎲</button>
+      </div>
+      <input id="tokenInput" class="inp ltr" type="password" placeholder="GitHub Token (صلاحية gist) أو Sync Token" autocomplete="off" />
+      <div class="row-gap">
+        <button id="savePairBtn" class="btn-primary flex-1" type="button">حفظ ومزامنة (LWW)</button>
+        <button id="disconnectBtn" class="btn-danger" type="button">فصل</button>
+      </div>
+      <div class="divider"></div>
+      <div class="row-gap">
+        <button id="exportJsonBtn" class="btn-secondary flex-1" type="button">⬇ تصدير JSON</button>
+        <button id="importJsonBtn" class="btn-secondary flex-1" type="button">⬆ استيراد JSON</button>
+        <input id="importJsonFile" type="file" accept=".json,application/json" class="hidden" />
+      </div>
+    </section>
+
+    <!-- Search & Filter -->
+    <section class="card">
+      <div class="row-gap">
+        <input id="searchInput" class="inp flex-1" type="search" placeholder="ابحث عن عمل..." />
+        <button id="addManualBtn" class="btn-secondary" type="button">+ إضافة</button>
+      </div>
+      <div id="addDrawer" class="sub-box hidden">
+        <input id="addTitleInput" class="inp" type="text" placeholder="اسم العمل..." />
+        <div class="grid-2">
+          <input id="addChapInput" class="inp ltr" type="number" step="0.5" min="0" value="1" placeholder="الفصل" />
+          <input id="addPageInput" class="inp ltr" type="number" min="0" value="0" placeholder="الصفحة" />
+        </div>
+        <input id="addUrlInput" class="inp ltr" type="url" placeholder="رابط الفصل (اختياري)" />
+        <button id="addSaveBtn" class="btn-primary" type="button">حفظ ومزامنة</button>
+      </div>
+      <div class="filters" id="filterBar">
+        <button type="button" class="filter-btn active" data-filter="all">الكل</button>
+        <button type="button" class="filter-btn" data-filter="reading">أقرأ</button>
+        <button type="button" class="filter-btn" data-filter="completed">مكتمل</button>
+        <button type="button" class="filter-btn" data-filter="plan">مخطط</button>
+      </div>
+    </section>
+
+    <section id="libraryGrid" class="library-grid"></section>
+  </div>
+  <script src="./app.js"></script>
+</body>
+</html>
