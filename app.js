@@ -54,7 +54,7 @@ const I18N = {
 let lang = localStorage.getItem(LANG_KEY) === "en" ? "en" : "ar";
 let activeFilter = "all";
 let library = [];
-let syncCfg = { enabled: false, mode: "gist", endpointUrl: "", accountId: "", syncToken: "", gistId: "", readerProxyUrl: "", lastSyncAt: 0 };
+let syncCfg = { enabled: false, mode: "gist", endpointUrl: "", accountId: "", syncToken: "", gistId: "", gistEtag: "", rateLimitUntil: 0, readerProxyUrl: "", lastSyncAt: 0 };
 const MANGA_GIST_FILENAME = "my-manga-reader-sync.json";
 let activeReaderItem = null;
 let readerPrevUrl = "";
@@ -149,25 +149,31 @@ function mergeLww(localList, remoteList) {
   return Array.from(map.values()).sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
 }
 
-async function githubGistApi(path, token, method = "GET", body = null) {
+async function githubGistApi(path, token, method = "GET", body = null, etag = "") {
   const headers = {
     Authorization: `Bearer ${token}`,
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28"
   };
+  if (method === "GET" && etag) {
+    headers["If-None-Match"] = etag;
+  }
   const opts = { method, headers };
   if (body !== null) {
     headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
   }
   const resp = await fetch(`https://api.github.com${path}`, opts);
+  if (resp.status === 304) {
+    return { notModified: true, etag };
+  }
   const data = await resp.json().catch(() => null);
   if (!resp.ok) {
     const err = new Error(data?.message || `GitHub HTTP ${resp.status}`);
     err.status = resp.status;
     throw err;
   }
-  return data;
+  return { data, etag: resp.headers.get("etag") || "" };
 }
 
 async function runCloudSync(throwOnError = true) {
@@ -178,23 +184,42 @@ async function runCloudSync(throwOnError = true) {
       if (throwOnError) setStatus(t.syncNeedCfg, true);
       return false;
     }
+    if (!throwOnError && syncCfg.rateLimitUntil && Date.now() < syncCfg.rateLimitUntil) {
+      return false;
+    }
     try {
       if (mode === "gist") {
         let gist = null;
+        let nextEtag = syncCfg.gistEtag || "";
+        let notModified = false;
         if (syncCfg.gistId) {
           try {
-            gist = await githubGistApi(`/gists/${encodeURIComponent(syncCfg.gistId)}`, syncCfg.syncToken, "GET");
+            const r = await githubGistApi(`/gists/${encodeURIComponent(syncCfg.gistId)}`, syncCfg.syncToken, "GET", null, nextEtag);
+            if (r.notModified) {
+              notModified = true;
+            } else {
+              gist = r.data;
+              nextEtag = r.etag || nextEtag;
+            }
           } catch (err) {
+            if (err?.status === 403 || err?.status === 429) {
+              syncCfg.rateLimitUntil = Date.now() + 60000;
+              saveLocalSync();
+              throw err;
+            }
             if (err?.status !== 404) throw err;
           }
         }
-        if (!gist) {
-          const list = await githubGistApi("/gists?per_page=30", syncCfg.syncToken, "GET");
+        if (!gist && !notModified) {
+          const listRes = await githubGistApi("/gists?per_page=30", syncCfg.syncToken, "GET");
+          const list = listRes.data;
           const found = Array.isArray(list)
             ? list.find((g) => g?.files && Object.prototype.hasOwnProperty.call(g.files, MANGA_GIST_FILENAME))
             : null;
           if (found?.id) {
-            gist = await githubGistApi(`/gists/${encodeURIComponent(found.id)}`, syncCfg.syncToken, "GET");
+            const gRes = await githubGistApi(`/gists/${encodeURIComponent(found.id)}`, syncCfg.syncToken, "GET");
+            gist = gRes.data;
+            nextEtag = gRes.etag || "";
           }
         }
         let remoteItems = [];
@@ -211,11 +236,14 @@ async function runCloudSync(throwOnError = true) {
             else if (Array.isArray(parsed?.items)) remoteItems = parsed.items;
           } catch {}
         }
-        library = mergeLww(library, remoteItems);
+        if (!notModified) {
+          library = mergeLww(library, remoteItems);
+        }
         const remoteByKey = new Map(remoteItems.map((x) => [computeSeriesKey(x), Number(x.updatedAt) || 0]));
-        const needsPush =
-          !gist?.id ||
-          library.some((item) => (Number(item.updatedAt) || 0) > (remoteByKey.get(computeSeriesKey(item)) || 0));
+        const needsPush = notModified
+          ? library.some((item) => (Number(item.updatedAt) || 0) > (syncCfg.lastSyncAt || 0))
+          : !gist?.id ||
+            library.some((item) => (Number(item.updatedAt) || 0) > (remoteByKey.get(computeSeriesKey(item)) || 0));
 
         let saved = gist;
         if (needsPush) {
@@ -228,20 +256,23 @@ async function runCloudSync(throwOnError = true) {
               )
             }
           };
-          if (gist?.id) {
-            saved = await githubGistApi(`/gists/${encodeURIComponent(gist.id)}`, syncCfg.syncToken, "PATCH", {
-              description: "My Manga Reader Cross-Device Sync (LWW)",
-              files: filesPayload
-            });
-          } else {
-            saved = await githubGistApi("/gists", syncCfg.syncToken, "POST", {
-              description: "My Manga Reader Cross-Device Sync (LWW)",
-              public: false,
-              files: filesPayload
-            });
-          }
+          const targetId = gist?.id || syncCfg.gistId;
+          const writeRes = targetId
+            ? await githubGistApi(`/gists/${encodeURIComponent(targetId)}`, syncCfg.syncToken, "PATCH", {
+                description: "My Manga Reader Cross-Device Sync (LWW)",
+                files: filesPayload
+              })
+            : await githubGistApi("/gists", syncCfg.syncToken, "POST", {
+                description: "My Manga Reader Cross-Device Sync (LWW)",
+                public: false,
+                files: filesPayload
+              });
+          saved = writeRes.data;
+          nextEtag = writeRes.etag || nextEtag;
         }
         syncCfg.gistId = saved?.id || gist?.id || syncCfg.gistId || "";
+        syncCfg.gistEtag = nextEtag;
+        syncCfg.rateLimitUntil = 0;
         syncCfg.lastSyncAt = Date.now();
         saveLocalLibrary();
         saveLocalSync();
