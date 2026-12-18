@@ -358,6 +358,9 @@ async function openInAppReader(item, chapterUrl) {
     const apiUrl = `${proxyBase}/?mode=chapter&url=${encodeURIComponent(chapterUrl)}`;
     const resp = await fetch(apiUrl);
     const data = await resp.json().catch(() => null);
+    if (!data) {
+      throw new Error("استجابة غير صالحة من الـ Worker — تأكد من لصق كود cloudflare-worker.js والضغط على Deploy.");
+    }
     if (!resp.ok || !data?.ok) {
       throw new Error(data?.error === "CLOUDFLARE_CHALLENGE" ? "الموقع محمي بـ Cloudflare — استخدم زر Safari ↗" : data?.error || `HTTP ${resp.status}`);
     }
@@ -431,6 +434,22 @@ function renderAll() {
     ...filtered.map((item) => {
       const card = document.createElement("article");
       card.className = "series-card";
+
+      if (item.cover && (item.cover.startsWith("http://") || item.cover.startsWith("https://"))) {
+        const cov = document.createElement("img");
+        cov.className = "series-cover";
+        cov.loading = "lazy";
+        cov.decoding = "async";
+        cov.alt = "";
+        const proxyBase = (syncCfg.readerProxyUrl || "").trim().replace(/\/+$/, "");
+        cov.src = proxyBase
+          ? `${proxyBase}/?mode=img&url=${encodeURIComponent(item.cover)}&ref=${encodeURIComponent(item.seriesUrl || item.lastUrl || item.cover)}`
+          : item.cover;
+        cov.addEventListener("error", () => {
+          cov.classList.add("hidden");
+        });
+        card.appendChild(cov);
+      }
 
       const title = document.createElement("div");
       title.className = "series-title";
