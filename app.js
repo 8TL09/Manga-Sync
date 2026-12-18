@@ -70,6 +70,7 @@ let readerBrightPct = 100;
 let readerAutoNext = localStorage.getItem("mmr_pwa_autonext_v1") !== "0";
 let autoNextTriggered = false;
 let autoNextTimer = null;
+let syncQueue = Promise.resolve();
 let mediaStream = null;
 
 const el = (id) => document.getElementById(id);
@@ -170,102 +171,114 @@ async function githubGistApi(path, token, method = "GET", body = null) {
 }
 
 async function runCloudSync(throwOnError = true) {
-  const t = I18N[lang] || I18N.ar;
-  const mode = syncCfg.mode === "api" ? "api" : "gist";
-  if (!syncCfg.enabled || !syncCfg.syncToken || (mode === "api" && (!syncCfg.endpointUrl || !syncCfg.accountId))) {
-    if (throwOnError) setStatus(t.syncNeedCfg, true);
-    return false;
-  }
-  try {
-    if (mode === "gist") {
-      let gist = null;
-      if (syncCfg.gistId) {
-        try {
-          gist = await githubGistApi(`/gists/${encodeURIComponent(syncCfg.gistId)}`, syncCfg.syncToken, "GET");
-        } catch (err) {
-          if (err?.status !== 404) throw err;
+  const exec = async () => {
+    const t = I18N[lang] || I18N.ar;
+    const mode = syncCfg.mode === "api" ? "api" : "gist";
+    if (!syncCfg.enabled || !syncCfg.syncToken || (mode === "api" && (!syncCfg.endpointUrl || !syncCfg.accountId))) {
+      if (throwOnError) setStatus(t.syncNeedCfg, true);
+      return false;
+    }
+    try {
+      if (mode === "gist") {
+        let gist = null;
+        if (syncCfg.gistId) {
+          try {
+            gist = await githubGistApi(`/gists/${encodeURIComponent(syncCfg.gistId)}`, syncCfg.syncToken, "GET");
+          } catch (err) {
+            if (err?.status !== 404) throw err;
+          }
         }
-      }
-      if (!gist) {
-        const list = await githubGistApi("/gists?per_page=30", syncCfg.syncToken, "GET");
-        const found = Array.isArray(list)
-          ? list.find((g) => g?.files && Object.prototype.hasOwnProperty.call(g.files, MANGA_GIST_FILENAME))
-          : null;
-        if (found?.id) {
-          gist = await githubGistApi(`/gists/${encodeURIComponent(found.id)}`, syncCfg.syncToken, "GET");
+        if (!gist) {
+          const list = await githubGistApi("/gists?per_page=30", syncCfg.syncToken, "GET");
+          const found = Array.isArray(list)
+            ? list.find((g) => g?.files && Object.prototype.hasOwnProperty.call(g.files, MANGA_GIST_FILENAME))
+            : null;
+          if (found?.id) {
+            gist = await githubGistApi(`/gists/${encodeURIComponent(found.id)}`, syncCfg.syncToken, "GET");
+          }
         }
-      }
-      let remoteItems = [];
-      if (gist?.files?.[MANGA_GIST_FILENAME]) {
-        const f = gist.files[MANGA_GIST_FILENAME];
-        let raw = f.content || "";
-        if (f.truncated && f.raw_url) {
-          const r = await fetch(f.raw_url, { headers: { Authorization: `Bearer ${syncCfg.syncToken}` } });
-          if (r.ok) raw = await r.text();
+        let remoteItems = [];
+        if (gist?.files?.[MANGA_GIST_FILENAME]) {
+          const f = gist.files[MANGA_GIST_FILENAME];
+          let raw = f.content || "";
+          if (f.truncated && f.raw_url) {
+            const r = await fetch(f.raw_url, { headers: { Authorization: `Bearer ${syncCfg.syncToken}` } });
+            if (r.ok) raw = await r.text();
+          }
+          try {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) remoteItems = parsed;
+            else if (Array.isArray(parsed?.items)) remoteItems = parsed.items;
+          } catch {}
         }
-        try {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) remoteItems = parsed;
-          else if (Array.isArray(parsed?.items)) remoteItems = parsed.items;
-        } catch {}
-      }
-      library = mergeLww(library, remoteItems);
-      const filesPayload = {
-        [MANGA_GIST_FILENAME]: {
-          content: JSON.stringify(
-            { updatedAt: Date.now(), items: library.map((x) => ({ ...x, seriesKey: computeSeriesKey(x) })) },
-            null,
-            2
-          )
+        library = mergeLww(library, remoteItems);
+        const remoteByKey = new Map(remoteItems.map((x) => [computeSeriesKey(x), Number(x.updatedAt) || 0]));
+        const needsPush =
+          !gist?.id ||
+          library.some((item) => (Number(item.updatedAt) || 0) > (remoteByKey.get(computeSeriesKey(item)) || 0));
+
+        let saved = gist;
+        if (needsPush) {
+          const filesPayload = {
+            [MANGA_GIST_FILENAME]: {
+              content: JSON.stringify(
+                { updatedAt: Date.now(), items: library.map((x) => ({ ...x, seriesKey: computeSeriesKey(x) })) },
+                null,
+                2
+              )
+            }
+          };
+          if (gist?.id) {
+            saved = await githubGistApi(`/gists/${encodeURIComponent(gist.id)}`, syncCfg.syncToken, "PATCH", {
+              description: "My Manga Reader Cross-Device Sync (LWW)",
+              files: filesPayload
+            });
+          } else {
+            saved = await githubGistApi("/gists", syncCfg.syncToken, "POST", {
+              description: "My Manga Reader Cross-Device Sync (LWW)",
+              public: false,
+              files: filesPayload
+            });
+          }
         }
-      };
-      let saved;
-      if (gist?.id) {
-        saved = await githubGistApi(`/gists/${encodeURIComponent(gist.id)}`, syncCfg.syncToken, "PATCH", {
-          description: "My Manga Reader Cross-Device Sync (LWW)",
-          files: filesPayload
-        });
-      } else {
-        saved = await githubGistApi("/gists", syncCfg.syncToken, "POST", {
-          description: "My Manga Reader Cross-Device Sync (LWW)",
-          public: false,
-          files: filesPayload
-        });
+        syncCfg.gistId = saved?.id || gist?.id || syncCfg.gistId || "";
+        syncCfg.lastSyncAt = Date.now();
+        saveLocalLibrary();
+        saveLocalSync();
+        renderAll();
+        if (throwOnError) setStatus(t.syncOk);
+        return true;
       }
-      syncCfg.gistId = saved?.id || gist?.id || syncCfg.gistId || "";
+
+      const resp = await fetch(syncCfg.endpointUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Sync-Account": syncCfg.accountId,
+          "X-Sync-Token": syncCfg.syncToken
+        },
+        body: JSON.stringify({
+          action: "sync",
+          items: library.map((x) => ({ ...x, seriesKey: computeSeriesKey(x) }))
+        })
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data?.ok) throw new Error(data?.error || `HTTP ${resp.status}`);
+      library = mergeLww(library, data.items || []);
       syncCfg.lastSyncAt = Date.now();
       saveLocalLibrary();
       saveLocalSync();
       renderAll();
       if (throwOnError) setStatus(t.syncOk);
       return true;
+    } catch (err) {
+      if (throwOnError) setStatus(err?.message || "Sync failed", true);
+      return false;
     }
-
-    const resp = await fetch(syncCfg.endpointUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Sync-Account": syncCfg.accountId,
-        "X-Sync-Token": syncCfg.syncToken
-      },
-      body: JSON.stringify({
-        action: "sync",
-        items: library.map((x) => ({ ...x, seriesKey: computeSeriesKey(x) }))
-      })
-    });
-    const data = await resp.json().catch(() => null);
-    if (!resp.ok || !data?.ok) throw new Error(data?.error || `HTTP ${resp.status}`);
-    library = mergeLww(library, data.items || []);
-    syncCfg.lastSyncAt = Date.now();
-    saveLocalLibrary();
-    saveLocalSync();
-    renderAll();
-    if (throwOnError) setStatus(t.syncOk);
-    return true;
-  } catch (err) {
-    if (throwOnError) setStatus(err?.message || "Sync failed", true);
-    return false;
-  }
+  };
+  const next = syncQueue.catch(() => false).then(exec);
+  syncQueue = next.catch(() => false);
+  return next;
 }
 
 function decodePairingString(raw) {
