@@ -67,6 +67,9 @@ let readerMode = "strip"; // "strip" | "paged"
 let readerCurPage = 1;
 let readerWidthPct = 100;
 let readerBrightPct = 100;
+let readerAutoNext = localStorage.getItem("mmr_pwa_autonext_v1") !== "0";
+let autoNextTriggered = false;
+let autoNextTimer = null;
 let mediaStream = null;
 
 const el = (id) => document.getElementById(id);
@@ -294,6 +297,7 @@ async function applyPairingLink(raw) {
   el("accountInput").value = syncCfg.accountId || "";
   el("tokenInput").value = syncCfg.syncToken || "";
   el("readerProxyInput").value = syncCfg.readerProxyUrl || "";
+  el("autoNextCheck").checked = readerAutoNext;
   setStatus(t.linkedOk);
   await runCloudSync(true);
 }
@@ -390,6 +394,11 @@ async function openInAppReader(item, chapterUrl) {
   readerNextUrl = "";
   readerImagesList = [];
   readerCurPage = Math.max(1, Number(item.page) || 1);
+  autoNextTriggered = false;
+  if (autoNextTimer) {
+    clearTimeout(autoNextTimer);
+    autoNextTimer = null;
+  }
   el("readerOverlay").classList.remove("hidden");
   el("readerTopBar").classList.remove("hidden");
   el("readerBottomBar").classList.remove("hidden");
@@ -605,6 +614,7 @@ async function init() {
   el("accountInput").value = syncCfg.accountId || "";
   el("tokenInput").value = syncCfg.syncToken || "";
   el("readerProxyInput").value = syncCfg.readerProxyUrl || "";
+  el("autoNextCheck").checked = readerAutoNext;
 
   if (location.hash.includes("#link=")) {
     try {
@@ -711,6 +721,8 @@ async function init() {
       readerCurPage++;
       renderReaderImages();
       el("readerScrollArea").scrollTop = 0;
+    } else if (readerAutoNext && readerNextUrl) {
+      advanceToNextChapter();
     }
   });
 
@@ -739,19 +751,25 @@ async function init() {
     }
   });
 
-  el("readerNextBtn").addEventListener("click", () => {
-    if (activeReaderItem && readerNextUrl) {
-      activeReaderItem.chapter = Number(activeReaderItem.chapter || 0) + 1;
-      activeReaderItem.maxChapter = Math.max(Number(activeReaderItem.maxChapter || 0), activeReaderItem.chapter);
-      activeReaderItem.lastUrl = readerNextUrl;
-      activeReaderItem.page = 0;
-      activeReaderItem.updatedAt = Date.now();
-      saveLocalLibrary();
-      renderAll();
-      openInAppReader(activeReaderItem, readerNextUrl);
-      runCloudSync(false);
-    }
+  el("autoNextCheck").addEventListener("change", () => {
+    readerAutoNext = el("autoNextCheck").checked;
+    localStorage.setItem("mmr_pwa_autonext_v1", readerAutoNext ? "1" : "0");
   });
+
+  function advanceToNextChapter() {
+    if (!activeReaderItem || !readerNextUrl) return;
+    activeReaderItem.chapter = Number(activeReaderItem.chapter || 0) + 1;
+    activeReaderItem.maxChapter = Math.max(Number(activeReaderItem.maxChapter || 0), activeReaderItem.chapter);
+    activeReaderItem.lastUrl = readerNextUrl;
+    activeReaderItem.page = 0;
+    activeReaderItem.updatedAt = Date.now();
+    saveLocalLibrary();
+    renderAll();
+    openInAppReader(activeReaderItem, readerNextUrl);
+    runCloudSync(false);
+  }
+
+  el("readerNextBtn").addEventListener("click", advanceToNextChapter);
 
   el("readerImages").addEventListener("click", () => {
     el("readerTopBar").classList.toggle("hidden");
@@ -771,7 +789,27 @@ async function init() {
       for (let i = 0; i < imgs.length; i++) {
         if (imgs[i].offsetTop <= mid) curPage = i + 1;
       }
+      const pct = imgs.length > 0 ? Math.round((curPage / imgs.length) * 100) : 0;
+      el("readerProgressBar").style.width = `${pct}%`;
       el("readerPageInfo").textContent = `${I18N[lang].chap} ${activeReaderItem.chapter} • ${curPage}/${imgs.length || 1}`;
+      if (
+        readerMode === "strip" &&
+        readerAutoNext &&
+        readerNextUrl &&
+        !autoNextTriggered &&
+        imgs.length > 0 &&
+        area.scrollHeight > area.clientHeight + 40 &&
+        area.scrollTop + area.clientHeight >= area.scrollHeight - 40
+      ) {
+        autoNextTriggered = true;
+        const rStatus = el("readerStatus");
+        rStatus.className = "reader-status";
+        rStatus.textContent = lang === "ar" ? "جاري الانتقال تلقائياً للفصل التالي..." : "Auto-advancing to next chapter...";
+        autoNextTimer = setTimeout(() => {
+          autoNextTimer = null;
+          advanceToNextChapter();
+        }, 700);
+      }
       if (readerScrollSaveTimer) clearTimeout(readerScrollSaveTimer);
       readerScrollSaveTimer = setTimeout(() => {
         if (!activeReaderItem) return;
