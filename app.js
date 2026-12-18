@@ -71,6 +71,7 @@ let readerAutoNext = localStorage.getItem("mmr_pwa_autonext_v1") !== "0";
 let autoNextTriggered = false;
 let autoNextTimer = null;
 let syncQueue = Promise.resolve();
+let lastScrollCloudPushAt = 0;
 let mediaStream = null;
 
 const el = (id) => document.getElementById(id);
@@ -862,7 +863,10 @@ async function init() {
         activeReaderItem.updatedAt = Date.now();
         saveLocalLibrary();
         renderAll();
-        runCloudSync(false);
+        if (Date.now() - lastScrollCloudPushAt > 20000) {
+          lastScrollCloudPushAt = Date.now();
+          runCloudSync(false);
+        }
       }, 1400);
     },
     { passive: true }
