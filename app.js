@@ -163,7 +163,7 @@ async function githubGistApi(path, token, method = "GET", body = null, etag = ""
   if (method === "GET" && etag) {
     headers["If-None-Match"] = etag;
   }
-  const opts = { method, headers };
+  const opts = { method, headers, signal: AbortSignal.timeout(10000) };
   if (body !== null) {
     headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
@@ -174,7 +174,11 @@ async function githubGistApi(path, token, method = "GET", body = null, etag = ""
   }
   const data = await resp.json().catch(() => null);
   if (!resp.ok) {
-    const err = new Error(data?.message || `GitHub HTTP ${resp.status}`);
+    const errMsg =
+      resp.status === 403 || resp.status === 429
+        ? "تم تجاوز حد طلبات GitHub مؤقتاً — انتظر قليلاً."
+        : data?.message || `GitHub HTTP ${resp.status}`;
+    const err = new Error(errMsg);
     err.status = resp.status;
     throw err;
   }
@@ -464,7 +468,7 @@ async function openInAppReader(item, chapterUrl) {
 
   try {
     const apiUrl = `${proxyBase}/?mode=chapter&url=${encodeURIComponent(chapterUrl)}`;
-    const resp = await fetch(apiUrl);
+    const resp = await fetch(apiUrl, { signal: AbortSignal.timeout(15000) });
     const data = await resp.json().catch(() => null);
     if (!data) {
       throw new Error("استجابة غير صالحة من الـ Worker — تأكد من لصق كود cloudflare-worker.js والضغط على Deploy.");
