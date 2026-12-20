@@ -110,10 +110,34 @@ function saveLocalSync() {
   localStorage.setItem(SYNC_STORAGE_KEY, JSON.stringify(syncCfg));
 }
 
+function isSafeGithubRawUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== "https:") return false;
+    const h = u.hostname.toLowerCase();
+    return h === "gist.githubusercontent.com" || h === "api.github.com";
+  } catch {
+    return false;
+  }
+}
+
+function getSeriesPrefix(rawUrl) {
+  if (!rawUrl) return "";
+  try {
+    const u = new URL(rawUrl);
+    const m = u.pathname.match(/\/((?:manga|series|comic|title|webtoon)\/[^/]+)/i);
+    if (m) return `${u.hostname.replace(/^www\./i, "").toLowerCase()}::${m[1].toLowerCase()}`;
+  } catch {}
+  return "";
+}
+
 function computeSeriesKey(item) {
-  const dom = String(item?.domain || "local").toLowerCase();
+  if (item?.seriesKey) return item.seriesKey;
+  const fromSeries = getSeriesPrefix(item?.seriesUrl) || getSeriesPrefix(item?.lastUrl);
+  if (fromSeries) return fromSeries;
+  const dom = String(item?.domain || "local").replace(/^www\./i, "").toLowerCase();
   const titleSlug = String(item?.title || "").toLowerCase().trim().replace(/\s+/g, "-");
-  return item?.seriesKey || `${dom}::${titleSlug || item?.id || "series"}`;
+  return `${dom}::${titleSlug || item?.id || "series"}`;
 }
 
 function mergeLww(localList, remoteList) {
@@ -235,7 +259,7 @@ async function runCloudSync(throwOnError = true) {
         if (gist?.files?.[MANGA_GIST_FILENAME]) {
           const f = gist.files[MANGA_GIST_FILENAME];
           let raw = f.content || "";
-          if (f.truncated && f.raw_url) {
+          if (f.truncated && f.raw_url && isSafeGithubRawUrl(f.raw_url)) {
             const r = await fetch(f.raw_url, { headers: { Authorization: `Bearer ${syncCfg.syncToken}` }, signal: AbortSignal.timeout(10000) });
             if (r.ok) raw = await r.text();
           }
@@ -342,7 +366,12 @@ function decodePairingString(raw) {
 async function applyPairingLink(raw) {
   const t = I18N[lang] || I18N.ar;
   const creds = decodePairingString(raw);
-  syncCfg = { enabled: true, ...creds, lastSyncAt: 0 };
+  syncCfg = {
+    enabled: true,
+    ...creds,
+    readerProxyUrl: creds.readerProxyUrl || syncCfg.readerProxyUrl || "",
+    lastSyncAt: 0
+  };
   saveLocalSync();
   el("modeSelect").value = syncCfg.mode === "api" ? "api" : "gist";
   el("endpointInput").classList.toggle("hidden", syncCfg.mode !== "api");
@@ -738,6 +767,15 @@ async function init() {
   });
 
   el("readerCloseBtn").addEventListener("click", () => {
+    if (autoNextTimer) {
+      clearTimeout(autoNextTimer);
+      autoNextTimer = null;
+    }
+    if (readerScrollSaveTimer) {
+      clearTimeout(readerScrollSaveTimer);
+      readerScrollSaveTimer = null;
+    }
+    autoNextTriggered = false;
     el("readerOverlay").classList.add("hidden");
     el("readerImages").replaceChildren();
     activeReaderItem = null;
@@ -835,7 +873,7 @@ async function init() {
   el("readerScrollArea").addEventListener(
     "scroll",
     () => {
-      if (!activeReaderItem) return;
+      if (!activeReaderItem || readerMode !== "strip") return;
       const area = el("readerScrollArea");
       const maxScroll = Math.max(1, area.scrollHeight - area.clientHeight);
       const ratio = Math.min(1, Math.max(0, area.scrollTop / maxScroll));
@@ -884,7 +922,14 @@ async function init() {
   );
 
   el("disconnectBtn").addEventListener("click", () => {
-    syncCfg = { enabled: false, endpointUrl: "", accountId: "", syncToken: "", lastSyncAt: 0 };
+    syncCfg = {
+      enabled: false,
+      endpointUrl: "",
+      accountId: "",
+      syncToken: "",
+      readerProxyUrl: syncCfg.readerProxyUrl || "",
+      lastSyncAt: 0
+    };
     saveLocalSync();
     renderAll();
   });
