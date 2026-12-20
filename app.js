@@ -236,7 +236,7 @@ async function runCloudSync(throwOnError = true) {
           const f = gist.files[MANGA_GIST_FILENAME];
           let raw = f.content || "";
           if (f.truncated && f.raw_url) {
-            const r = await fetch(f.raw_url, { headers: { Authorization: `Bearer ${syncCfg.syncToken}` } });
+            const r = await fetch(f.raw_url, { headers: { Authorization: `Bearer ${syncCfg.syncToken}` }, signal: AbortSignal.timeout(10000) });
             if (r.ok) raw = await r.text();
           }
           try {
@@ -300,7 +300,8 @@ async function runCloudSync(throwOnError = true) {
         body: JSON.stringify({
           action: "sync",
           items: library.map((x) => ({ ...x, seriesKey: computeSeriesKey(x) }))
-        })
+        }),
+        signal: AbortSignal.timeout(10000)
       });
       const data = await resp.json().catch(() => null);
       if (!resp.ok || !data?.ok) throw new Error(data?.error || `HTTP ${resp.status}`);
