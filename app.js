@@ -125,17 +125,26 @@ function getSeriesPrefix(rawUrl) {
   if (!rawUrl) return "";
   try {
     const u = new URL(rawUrl);
-    const m = u.pathname.match(/\/((?:manga|series|comic|title|webtoon)\/[^/]+)/i);
-    if (m) return `${u.hostname.replace(/^www\./i, "").toLowerCase()}::${m[1].toLowerCase()}`;
-  } catch {}
-  return "";
+    const decoded = decodeURIComponent(u.pathname);
+    const m = decoded.match(/^(\/(?:manga|series|comic|title|webtoon)\/[^/]+)/i);
+    return m ? `${u.origin}${m[1].toLowerCase()}` : "";
+  } catch {
+    return "";
+  }
 }
 
 function computeSeriesKey(item) {
   if (item?.seriesKey) return item.seriesKey;
-  const fromSeries = getSeriesPrefix(item?.seriesUrl) || getSeriesPrefix(item?.lastUrl);
-  if (fromSeries) return fromSeries;
-  const dom = String(item?.domain || "local").replace(/^www\./i, "").toLowerCase();
+  let dom = String(item?.domain || "").replace(/^www\./i, "").toLowerCase();
+  if (!dom) {
+    try {
+      dom = new URL(item?.seriesUrl || item?.lastUrl || "").hostname.replace(/^www\./i, "").toLowerCase();
+    } catch {
+      dom = "local";
+    }
+  }
+  const pref = getSeriesPrefix(item?.seriesUrl || item?.lastUrl || "");
+  if (pref) return `${dom}::${pref.toLowerCase()}`;
   const titleSlug = String(item?.title || "").toLowerCase().trim().replace(/\s+/g, "-");
   return `${dom}::${titleSlug || item?.id || "series"}`;
 }
@@ -337,6 +346,10 @@ async function runCloudSync(throwOnError = true) {
       if (throwOnError) setStatus(t.syncOk);
       return true;
     } catch (err) {
+      if (mode === "gist" && (err?.status === 403 || err?.status === 429)) {
+        syncCfg.rateLimitUntil = Date.now() + 60000;
+        saveLocalSync();
+      }
       if (throwOnError) setStatus(err?.message || "Sync failed", true);
       return false;
     }
